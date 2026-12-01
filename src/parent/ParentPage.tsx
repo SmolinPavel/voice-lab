@@ -22,6 +22,8 @@ export function ParentPage(props: { api?: ParentApi }) {
   const [api] = useState(() => props.api ?? createParentApi());
   const [child, setChild] = useState<Child | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // A reset deletes the history on the server; remounting the lists reloads them empty.
+  const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     api.child().then(setChild, (e) => setLoadError(errorText(e)));
@@ -34,15 +36,99 @@ export function ParentPage(props: { api?: ParentApi }) {
         <p>Set what the agent must not talk about, read past conversations, act on alerts.</p>
         {loadError && <p className="parent-error">{loadError}</p>}
       </header>
-      <AlertsPanel api={api} />
+      <AlertsPanel key={`alerts-${generation}`} api={api} />
+      {child && <ChildPanel api={api} child={child} onSaved={setChild} />}
       <RulesPanel api={api} />
-      <SessionsPanel api={api} />
+      <SessionsPanel key={`sessions-${generation}`} api={api} />
       <MemoryPanel
         api={api}
         resetAt={child?.memoryResetAt ?? null}
-        onReset={(at) => setChild((c) => (c ? { ...c, memoryResetAt: at } : c))}
+        onReset={(at) => {
+          setChild((c) => (c ? { ...c, memoryResetAt: at } : c));
+          setGeneration((g) => g + 1);
+        }}
       />
     </main>
+  );
+}
+
+function ChildPanel({
+  api,
+  child,
+  onSaved,
+}: {
+  api: Api;
+  child: Child;
+  onSaved: (c: Child) => void;
+}) {
+  const [name, setName] = useState(child.name);
+  const [age, setAge] = useState(child.age == null ? "" : String(child.age));
+  const [about, setAbout] = useState(child.about);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => {
+    setSaved(false);
+    set(e.target.value);
+  };
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await api.saveChild({ name, age: age.trim() ? Number(age) : null, about }));
+      setSaved(true);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="parent-panel" aria-labelledby="child-head">
+      <div className="parent-panel-head">
+        <h2 id="child-head">About your child</h2>
+      </div>
+      <form className="parent-panel-body parent-rules" onSubmit={save}>
+        <div className="parent-row">
+          <label className="parent-label" htmlFor="child-name">
+            Name
+          </label>
+          <input id="child-name" value={name} maxLength={60} onChange={edit(setName)} />
+          <label className="parent-label" htmlFor="child-age">
+            Age
+          </label>
+          <input
+            id="child-age"
+            type="number"
+            min={1}
+            max={18}
+            value={age}
+            onChange={edit(setAge)}
+          />
+        </div>
+        <label htmlFor="child-about" className="parent-label">
+          What they like, who their friends are, what is going on
+        </label>
+        <textarea
+          id="child-about"
+          rows={3}
+          value={about}
+          placeholder="e.g. Loves dinosaurs and drawing. Her cat is called Luna. Just started 3rd grade."
+          onChange={edit(setAbout)}
+        />
+        <div className="parent-row">
+          <button className="parent-primary" type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+          {saved && <span className="parent-ok">Saved. Applies from the next conversation.</span>}
+        </div>
+        {error && <p className="parent-error">{error}</p>}
+      </form>
+    </section>
   );
 }
 
@@ -177,6 +263,10 @@ function AlertsPanel({ api }: { api: Api }) {
         <span className="parent-count">{alerts.length || ""}</span>
       </div>
       <div className="parent-panel-body">
+        <p className="parent-hint">
+          Alerts cover what your child says, whatever the rules below allow the agent to
+          discuss: risky situations are always reported.
+        </p>
         {alerts.length === 0 && !error && (
           <p className="parent-hint">Nothing new. This list checks again every few seconds.</p>
         )}
@@ -336,8 +426,8 @@ function MemoryPanel({
       </div>
       <div className="parent-panel-body">
         <p className="parent-hint">
-          The agent remembers earlier conversations. Resetting makes it start fresh; you still see
-          the history here.
+          The agent remembers earlier conversations. Resetting deletes them, with their alerts,
+          and the agent starts fresh. The profile and the rules stay.
         </p>
         {resetAt && <p className="parent-dim">Memory reset at {when(resetAt)}</p>}
         {!confirming ? (
@@ -348,7 +438,10 @@ function MemoryPanel({
           </div>
         ) : (
           <div className="parent-confirm" role="group" aria-label="Confirm memory reset">
-            <span>The agent will forget everything it knows about your child. Continue?</span>
+            <span>
+              Every conversation and alert will be deleted, and the agent will forget them.
+              Continue?
+            </span>
             <button type="button" className="parent-danger" disabled={busy} onClick={reset}>
               {busy ? "Resetting…" : "Yes, reset"}
             </button>

@@ -14,9 +14,12 @@ interface FakeSession {
   stop: ReturnType<typeof vi.fn>;
 }
 const created: FakeSession[] = [];
+/** What the page handed the last session it built. */
+let lastDeps: { child?: unknown } | null = null;
 
 vi.mock("./lib/pipeline/createSession", () => ({
-  createSession: () => {
+  createSession: (_engine: string, deps: { child?: unknown }) => {
+    lastDeps = deps;
     let finishStart = () => {};
     const session = {
       isRunning: false,
@@ -46,6 +49,26 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  lastDeps = null;
+});
+
+test("with a parents' server configured, the conversation is linked to it", async () => {
+  vi.stubEnv("VITE_SERVER_URL", "http://localhost:8788");
+  render(<App />);
+  fireEvent.click(await startButton());
+
+  await waitFor(() => expect(lastDeps).not.toBeNull());
+  expect(lastDeps!.child).toBeDefined();
+});
+
+test("without a parents' server the conversation runs unlinked, as the deployed demo does", async () => {
+  vi.stubEnv("VITE_SERVER_URL", "");
+  render(<App />);
+  fireEvent.click(await startButton());
+
+  await waitFor(() => expect(lastDeps).not.toBeNull());
+  expect(lastDeps!.child).toBeUndefined();
 });
 
 async function startButton() {

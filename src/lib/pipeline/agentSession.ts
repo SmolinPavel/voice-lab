@@ -88,13 +88,16 @@ export class AgentSession implements VoiceSession {
     if (this.running) return;
 
     const { token } = await this.deps.transport.agentToken();
+    // Throws when the server is unreachable: no rules, no conversation.
+    const rules = await this.deps.child?.begin("elevenlabs");
+    const prompt = rules ? `${SYSTEM_PROMPT}\n\n${rules}` : SYSTEM_PROMPT;
     this.resetTurn();
 
     this.conversation = await Conversation.startSession({
       conversationToken: token,
 
       // The role travels with the handshake: the server applies it only at start.
-      overrides: { agent: { prompt: { prompt: SYSTEM_PROMPT } } },
+      overrides: { agent: { prompt: { prompt } } },
 
       onModeChange: ({ mode }) => {
         // `Mode` is only "speaking" | "listening" — there is no third value, so the model's
@@ -123,6 +126,7 @@ export class AgentSession implements VoiceSession {
       },
 
       onMessage: ({ message, source }) => {
+        this.deps.child?.line(source === "user" ? "child" : "agent", message);
         if (source === "user") {
           const at = performance.now();
           this.closeLane("stt", at);
@@ -170,6 +174,7 @@ export class AgentSession implements VoiceSession {
         this.conversation = null;
         this.speaking = false;
         this.closeAllLanes(performance.now());
+        this.deps.child?.end();
         this.deps.onEnded(
           details.reason,
           details.reason === "error" ? details.message : undefined,

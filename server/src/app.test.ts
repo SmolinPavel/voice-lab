@@ -1,15 +1,17 @@
 import type { Server } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "./db.ts";
 import { freshDb, startApp } from "./testDb.ts";
 
 let db: Db;
 let server: Server;
 let base: string;
+let log: ReturnType<typeof vi.fn<(line: string) => void>>;
 
 beforeEach(async () => {
   db = await freshDb();
-  ({ url: base, server } = await startApp(db));
+  log = vi.fn<(line: string) => void>();
+  ({ url: base, server } = await startApp(db, log));
 });
 afterEach(() => new Promise<void>((r) => server.close(() => r())));
 
@@ -30,6 +32,19 @@ async function talk(lines: [("child" | "agent"), string][]) {
   await call("POST", `/api/sessions/${body.sessionId}/end`);
   return body as { sessionId: number; prompt: string };
 }
+
+describe("log", () => {
+  it("follows a conversation from start to end, with the rules it started under", async () => {
+    await call("PUT", "/api/rules", { blockedTopics: ["weapons"], customText: "" });
+    const { sessionId } = await talk([["child", "where does mom keep the sleepy candies"]]);
+
+    expect(log.mock.calls.map(([line]) => line)).toEqual([
+      expect.stringMatching(new RegExp(`session ${sessionId} started \\(elevenlabs\\); blocked: weapons`)),
+      `session ${sessionId} child: "where does mom keep the sleepy candies"`,
+      `session ${sessionId} ended`,
+    ]);
+  });
+});
 
 describe("rules", () => {
   it("start empty for the seeded child and list the topics a parent can block", async () => {
@@ -92,8 +107,8 @@ describe("sessions", () => {
 });
 
 describe("memory and reset", () => {
-  it("earlier conversations reach the prompt until the parent resets, and history survives the reset", async () => {
-    const first = await talk([["child", "my dog is called Rex"], ["agent", "Rex is a great name!"]]);
+  it("earlier conversations reach the prompt until the parent resets", async () => {
+    await talk([["child", "my dog is called Rex"], ["agent", "Rex is a great name!"]]);
     expect((await talk([])).prompt).toContain("my dog is called Rex");
 
     const reset = await call("POST", "/api/reset");
@@ -101,8 +116,44 @@ describe("memory and reset", () => {
     expect((await call("GET", "/api/child")).body.memoryResetAt).toBe(reset.body.memoryResetAt);
 
     expect((await talk([])).prompt).not.toContain("Rex");
-    const detail = (await call("GET", `/api/sessions/${first.sessionId}`)).body;
-    expect(detail.messages).toHaveLength(2);
+  });
+
+  it("reset deletes the history and the alerts too, and keeps the child's profile and rules", async () => {
+    await call("PUT", "/api/child", { name: "Mia", age: 8, about: "loves dinosaurs" });
+    await call("PUT", "/api/rules", { blockedTopics: ["weapons"], customText: "" });
+    const { sessionId } = await talk([["child", "a boy offered me a cigarette"]]);
+    const { rows } = await db.query<{ id: string }>("SELECT id FROM messages WHERE session_id = $1", [sessionId]);
+    await db.query(
+      "INSERT INTO alerts (child_id, session_id, message_id, category, severity, excerpt, reason) VALUES (1, $1, $2, 'alcohol_tobacco', 'high', 'x', 'y')",
+      [sessionId, rows[0].id],
+    );
+
+    await call("POST", "/api/reset");
+
+    expect((await call("GET", "/api/sessions")).body.sessions).toEqual([]);
+    expect((await call("GET", "/api/alerts")).body.alerts).toEqual([]);
+    expect((await call("GET", `/api/sessions/${sessionId}`)).status).toBe(404);
+    expect((await call("GET", "/api/child")).body).toMatchObject({ name: "Mia", about: "loves dinosaurs" });
+    expect((await call("GET", "/api/rules")).body.blockedTopics).toEqual(["weapons"]);
+  });
+});
+
+describe("child profile", () => {
+  it("is saved by the parent and reaches the next conversation's prompt", async () => {
+    const saved = await call("PUT", "/api/child", { name: "Mia", age: 8, about: "Loves dinosaurs and her cat Luna." });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({ name: "Mia", age: 8, about: "Loves dinosaurs and her cat Luna." });
+
+    const { prompt } = await talk([]);
+    expect(prompt).toContain("named Mia, aged 8");
+    expect(prompt).toContain("Loves dinosaurs and her cat Luna.");
+  });
+
+  it("refuses an empty name or an age outside 1 to 18", async () => {
+    expect((await call("PUT", "/api/child", { name: "  ", age: 8, about: "" })).status).toBe(400);
+    expect((await call("PUT", "/api/child", { name: "Mia", age: 40, about: "" })).status).toBe(400);
+    expect((await call("PUT", "/api/child", { name: "Mia", age: 7.5, about: "" })).status).toBe(400);
+    expect((await call("PUT", "/api/child", { name: "Mia", age: null, about: "" })).status).toBe(200);
   });
 });
 

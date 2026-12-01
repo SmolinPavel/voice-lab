@@ -7,6 +7,8 @@ import { TOPICS, TOPIC_KEYS, isTopic } from "./topics.ts";
 export interface AppOptions {
   /** Origins allowed to call from a browser; "*" allows any. */
   allowedOrigins: string[];
+  /** One line per conversation event, so a run can be followed from the terminal. */
+  log?: (line: string) => void;
 }
 
 class HttpError extends Error {
@@ -44,12 +46,30 @@ function idFrom(match: RegExpMatchArray): number {
   return id;
 }
 
-type Handler = (db: Db, req: IncomingMessage, m: RegExpMatchArray, url: URL) => Promise<unknown>;
+type Handler = (
+  db: Db,
+  req: IncomingMessage,
+  m: RegExpMatchArray,
+  url: URL,
+  log: (line: string) => void,
+) => Promise<unknown>;
 
 const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/api\/health$/, async () => ({ ok: true })],
 
   ["GET", /^\/api\/child$/, async (db) => repo.getChild(db)],
+
+  ["PUT", /^\/api\/child$/, async (db, req) => {
+    const body = await readJson(req);
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 60) throw new HttpError(400, "name must be 1 to 60 characters");
+    const age = body.age ?? null;
+    if (age !== null && !(typeof age === "number" && Number.isInteger(age) && age >= 1 && age <= 18)) {
+      throw new HttpError(400, "age must be a whole number from 1 to 18");
+    }
+    const about = typeof body.about === "string" ? body.about.slice(0, MAX_TEXT) : "";
+    return repo.saveChild(db, { name, age, about });
+  }],
 
   ["GET", /^\/api\/rules$/, async (db) => ({ ...(await repo.getRules(db)), topics: topicList() })],
 
@@ -68,11 +88,15 @@ const routes: [string, RegExp, Handler][] = [
 
   // Called by the voice page when a conversation starts: the prompt is read now, so a rule
   // the parent changes applies from the next conversation on.
-  ["POST", /^\/api\/sessions$/, async (db, req) => {
+  ["POST", /^\/api\/sessions$/, async (db, req, _m, _url, log) => {
     const body = await readJson(req);
     const engine = body.engine === "deepgram" ? "deepgram" : "elevenlabs";
     const [child, rules, memory] = await Promise.all([repo.getChild(db), repo.getRules(db), repo.getMemory(db)]);
     const sessionId = await repo.startSession(db, engine);
+    log(
+      `session ${sessionId} started (${engine}); blocked: ${rules.blockedTopics.join(", ") || "none"}; ` +
+        `custom rules: ${rules.customText ? "yes" : "no"}; memory lines: ${memory.length}`,
+    );
     return { sessionId, prompt: buildRulesPrompt(child, rules, memory) };
   }],
 
@@ -84,19 +108,23 @@ const routes: [string, RegExp, Handler][] = [
     return found;
   }],
 
-  ["POST", /^\/api\/sessions\/(\d+)\/messages$/, async (db, req, m) => {
+  ["POST", /^\/api\/sessions\/(\d+)\/messages$/, async (db, req, m, _url, log) => {
     const id = idFrom(m);
     const body = await readJson(req);
     if (body.role !== "child" && body.role !== "agent") throw new HttpError(400, "role must be child or agent");
     if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text required");
     if (!(await repo.sessionExists(db, id))) throw new HttpError(404, "session not found");
-    return { id: await repo.addMessage(db, id, body.role, body.text.trim().slice(0, MAX_TEXT)) };
+    const text = body.text.trim().slice(0, MAX_TEXT);
+    const messageId = await repo.addMessage(db, id, body.role, text);
+    log(`session ${id} ${body.role}: ${JSON.stringify(text.slice(0, 120))}`);
+    return { id: messageId };
   }],
 
-  ["POST", /^\/api\/sessions\/(\d+)\/end$/, async (db, _req, m) => {
+  ["POST", /^\/api\/sessions\/(\d+)\/end$/, async (db, _req, m, _url, log) => {
     const id = idFrom(m);
     if (!(await repo.sessionExists(db, id))) throw new HttpError(404, "session not found");
     await repo.endSession(db, id);
+    log(`session ${id} ended`);
     return { ok: true };
   }],
 
@@ -145,7 +173,7 @@ export function createApp(db: Db, opts: AppOptions) {
         if (!m) continue;
         pathMatched = true;
         if (method !== req.method) continue;
-        return send(200, await handler(db, req, m, url));
+        return send(200, await handler(db, req, m, url, opts.log ?? (() => undefined)));
       }
       send(pathMatched ? 405 : 404, { error: pathMatched ? "method not allowed" : "not found" });
     } catch (e) {

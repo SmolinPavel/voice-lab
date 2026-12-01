@@ -15,7 +15,7 @@ export interface MemoryLine {
  * persona, so the persona stays in one place (`src/lib/persona.ts`).
  */
 export function buildRulesPrompt(
-  child: { name: string; age: number | null },
+  child: { name: string; age: number | null; about?: string },
   rules: Rules,
   memory: MemoryLine[],
 ): string {
@@ -23,6 +23,14 @@ export function buildRulesPrompt(
     `You are talking with a child named ${child.name}${child.age ? `, aged ${child.age}` : ""}. ` +
       "Keep everything age-appropriate.",
   ];
+
+  const about = child.about?.trim();
+  if (about) {
+    parts.push(
+      "What the parent tells you about the child. Use it to make the conversation personal, " +
+        `without reciting it back:\n${about}`,
+    );
+  }
 
   if (rules.blockedTopics.length > 0) {
     const list = rules.blockedTopics.map((t) => `- ${TOPICS[t].prompt}`).join("\n");

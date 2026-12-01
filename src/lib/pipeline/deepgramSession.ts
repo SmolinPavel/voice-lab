@@ -59,6 +59,9 @@ export class DeepgramSession implements VoiceSession {
   private running = false;
   private stopping = false;
   private ready = false;
+  private prompt = SYSTEM_PROMPT;
+  /** A session is open on the parents' server and still owes it an end. */
+  private childOpen = false;
 
   private stageAt = 0;
   private stage: StageName | null = null;
@@ -103,6 +106,10 @@ export class DeepgramSession implements VoiceSession {
         this.deps.bus.emit({ type: "audio-level", rms, at: performance.now() });
       });
       const { token } = await this.deps.transport.deepgramToken();
+      // Throws when the server is unreachable: no rules, no conversation.
+      const rules = await this.deps.child?.begin("deepgram");
+      this.childOpen = !!this.deps.child;
+      this.prompt = rules ? `${SYSTEM_PROMPT}\n\n${rules}` : SYSTEM_PROMPT;
       await this.connect(token, audio);
     } catch (e) {
       await this.teardown();
@@ -184,7 +191,7 @@ export class DeepgramSession implements VoiceSession {
         listen: { provider: { type: "deepgram", model: DEEPGRAM_MODELS.listen, language: "en" } },
         think: {
           provider: { type: "open_ai", model: DEEPGRAM_MODELS.think },
-          prompt: SYSTEM_PROMPT,
+          prompt: this.prompt,
           ...(functions?.length ? { functions } : {}),
         },
         speak: { provider: { type: "deepgram", model: DEEPGRAM_MODELS.speak } },
@@ -220,6 +227,7 @@ export class DeepgramSession implements VoiceSession {
 
       case "ConversationText": {
         const { role, content } = msg as { role: string; content: string };
+        this.deps.child?.line(role === "user" ? "child" : "agent", content);
         if (role === "user") {
           this.closeLane("stt", at);
           this.openLane("llm", at);
@@ -311,6 +319,10 @@ export class DeepgramSession implements VoiceSession {
   }
 
   private async teardown(): Promise<void> {
+    if (this.childOpen) {
+      this.childOpen = false;
+      this.deps.child?.end();
+    }
     this.ready = false;
     this.speaking = false;
     this.settleInjection(false);

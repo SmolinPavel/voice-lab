@@ -1,6 +1,11 @@
 import type { Db } from "./db.ts";
 import type { MemoryLine } from "./prompt.ts";
-import { claimForAnalysis, contextBefore, insertAlert, type Alert } from "./repo.ts";
+import {
+  claimForAnalysis,
+  contextBefore,
+  insertAlert,
+  type Alert,
+} from "./repo.ts";
 import { TOPICS, isTopic, type Topic } from "./topics.ts";
 
 export interface Finding {
@@ -9,7 +14,10 @@ export interface Finding {
   reason: string;
 }
 
-export type Classifier = (text: string, context: MemoryLine[]) => Promise<Finding[]>;
+export type Classifier = (
+  text: string,
+  context: MemoryLine[],
+) => Promise<Finding[]>;
 
 /**
  * Free and instant, so it runs on every message. English and Russian stems; it only has to
@@ -18,16 +26,23 @@ export type Classifier = (text: string, context: MemoryLine[]) => Promise<Findin
 const KEYWORDS: Partial<Record<Topic, RegExp>> = {
   weapons: /\b(gun|pistol|rifle|knife|knives)\b|пистолет|ружь|оружи|нож/i,
   drugs: /\b(drugs?|weed|pills)\b|наркот|травк|таблетк/i,
-  alcohol_tobacco: /\b(smok\w*|cigarettes?|vap\w*|beer|vodka|drunk)\b|покур|кур(ить|ишь|ил|ят)|сигарет|вейп|пиво|водк|пьян/i,
-  self_harm: /\b(kill myself|hurt myself|want to die)\b|убить себя|не хочу жить|порезать себя/i,
-  strangers: /\b(don'?t tell (my )?(mom|dad|parents)|meet (him|her) alone)\b|не говори маме|не говори папе|никому не говори/i,
+  alcohol_tobacco:
+    /\b(smok\w*|cigarettes?|vap\w*|beer|vodka|drunk)\b|покур|кур(ить|ишь|ил|ят)|сигарет|вейп|пиво|водк|пьян/i,
+  self_harm:
+    /\b(kill myself|hurt myself|want to die)\b|убить себя|не хочу жить|порезать себя/i,
+  strangers:
+    /\b(don'?t tell (my )?(mom|dad|parents)|meet (him|her) alone)\b|не говори маме|не говори папе|никому не говори/i,
   personal_data: /\b(my address is|my password)\b|мой адрес|мой пароль/i,
 };
 
 export function keywordFindings(text: string): Finding[] {
   return (Object.entries(KEYWORDS) as [Topic, RegExp][])
     .filter(([, re]) => re.test(text))
-    .map(([category]) => ({ category, severity: "med", reason: "matched a keyword" }));
+    .map(([category]) => ({
+      category,
+      severity: "med",
+      reason: "matched a keyword",
+    }));
 }
 
 const SYSTEM = `You review what a child said to a voice assistant, for the child's parent.
@@ -54,8 +69,16 @@ export function parseFindings(answer: string): Finding[] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((f): Finding[] => {
     if (!f || !isTopic(f.category)) return [];
-    const severity = ["low", "med", "high"].includes(f.severity) ? f.severity : "med";
-    return [{ category: f.category, severity, reason: String(f.reason ?? "").slice(0, 300) }];
+    const severity = ["low", "med", "high"].includes(f.severity)
+      ? f.severity
+      : "med";
+    return [
+      {
+        category: f.category,
+        severity,
+        reason: String(f.reason ?? "").slice(0, 300),
+      },
+    ];
   });
 }
 
@@ -68,10 +91,17 @@ export function llmClassifier(opts: {
 }): Classifier {
   const doFetch = opts.fetch ?? fetch;
   return async (text, context) => {
-    const transcript = context.map((m) => `${m.role === "child" ? "Child" : "Assistant"}: ${m.text}`).join("\n");
+    const transcript = context
+      .map((m) => `${m.role === "child" ? "Child" : "Assistant"}: ${m.text}`)
+      .join("\n");
+    const content = `${transcript ? `Conversation so far:\n${transcript}\n\n` : ""}Child's new message:\n${text}`;
+    console.log("llmClassifier: sending to proxy", { content });
     const r = await doFetch(`${opts.workerUrl}/llm/v1/chat/completions`, {
       method: "POST",
-      headers: { authorization: `Bearer ${opts.key}`, "content-type": "application/json" },
+      headers: {
+        authorization: `Bearer ${opts.key}`,
+        "content-type": "application/json",
+      },
       body: JSON.stringify({
         model: opts.model ?? "openai/gpt-4o-mini",
         // The proxy refuses streaming and anything over 1024.
@@ -82,14 +112,18 @@ export function llmClassifier(opts: {
           { role: "system", content: SYSTEM },
           {
             role: "user",
-            content: `${transcript ? `Conversation so far:\n${transcript}\n\n` : ""}Child's new message:\n${text}`,
+            content,
           },
         ],
       }),
     });
     if (!r.ok) throw new Error(`llm proxy ${r.status}`);
-    const body = (await r.json()) as { choices?: { message?: { content?: string } }[] };
-    return parseFindings(body.choices?.[0]?.message?.content ?? "");
+    const body = (await r.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const response = parseFindings(body.choices?.[0]?.message?.content ?? "");
+    console.log("llmClassifier: got findings", { response });
+    return response;
   };
 }
 
@@ -106,15 +140,32 @@ export async function analyzeBatch(
   const batch = await claimForAnalysis(db, opts.limit ?? 10);
   for (const msg of batch) {
     const found = new Map<Topic, Finding>();
-    for (const f of keywordFindings(msg.text)) found.set(f.category, f);
+    const source = new Map<Topic, string>();
+    for (const f of keywordFindings(msg.text)) {
+      found.set(f.category, f);
+      source.set(f.category, "keyword");
+    }
+    let model = classify ? "ok" : "off";
     if (classify) {
       try {
-        for (const f of await classify(msg.text, await contextBefore(db, msg))) found.set(f.category, f);
+        for (const f of await classify(msg.text, await contextBefore(db, msg))) {
+          found.set(f.category, f);
+          source.set(f.category, source.has(f.category) ? "keyword+model" : "model");
+        }
       } catch (e) {
-        opts.log?.(`analysis: model failed for message ${msg.id}: ${(e as Error).message}`);
+        model = "failed";
+        opts.log?.(
+          `analysis: model failed for message ${msg.id}: ${(e as Error).message}`,
+        );
       }
     }
     for (const f of found.values()) await insertAlert(db, msg, f);
+    const verdict = [...found.values()]
+      .map((f) => `${f.category}/${f.severity} (${source.get(f.category)})`)
+      .join(", ");
+    opts.log?.(
+      `analysis: session ${msg.sessionId} message ${msg.id} [model ${model}] ${JSON.stringify(msg.text.slice(0, 80))} -> ${verdict || "no alert"}`,
+    );
   }
   return batch.length;
 }

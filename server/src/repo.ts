@@ -12,6 +12,7 @@ export interface Child {
   id: number;
   name: string;
   age: number | null;
+  about: string;
   memoryResetAt: string | null;
 }
 
@@ -30,12 +31,25 @@ export interface Alert {
 const iso = (v: unknown): string | null => (v == null ? null : new Date(v as string).toISOString());
 
 export async function getChild(db: Db): Promise<Child> {
-  const { rows } = await db.query<{ id: number; name: string; age: number | null; memory_reset_at: unknown }>(
-    "SELECT id, name, age, memory_reset_at FROM children WHERE id = $1",
-    [CHILD_ID],
-  );
+  const { rows } = await db.query<{
+    id: number;
+    name: string;
+    age: number | null;
+    about: string;
+    memory_reset_at: unknown;
+  }>("SELECT id, name, age, about, memory_reset_at FROM children WHERE id = $1", [CHILD_ID]);
   const r = rows[0];
-  return { id: r.id, name: r.name, age: r.age, memoryResetAt: iso(r.memory_reset_at) };
+  return { id: r.id, name: r.name, age: r.age, about: r.about, memoryResetAt: iso(r.memory_reset_at) };
+}
+
+export async function saveChild(db: Db, p: { name: string; age: number | null; about: string }): Promise<Child> {
+  await db.query("UPDATE children SET name = $2, age = $3, about = $4 WHERE id = $1", [
+    CHILD_ID,
+    p.name,
+    p.age,
+    p.about,
+  ]);
+  return getChild(db);
 }
 
 export async function getRules(db: Db): Promise<Rules> {
@@ -72,7 +86,9 @@ export async function getMemory(db: Db): Promise<MemoryLine[]> {
   return rows;
 }
 
+/** Deletes the child's conversations, and with them their messages and alerts. */
 export async function resetMemory(db: Db): Promise<string> {
+  await db.query("DELETE FROM sessions WHERE child_id = $1", [CHILD_ID]);
   const { rows } = await db.query<{ memory_reset_at: unknown }>(
     "UPDATE children SET memory_reset_at = clock_timestamp() WHERE id = $1 RETURNING memory_reset_at",
     [CHILD_ID],

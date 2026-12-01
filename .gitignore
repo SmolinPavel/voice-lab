@@ -8,3 +8,6 @@ dist/
 .env
 .env.local
 .env.*.local
+# Playwright MCP snapshots and the fake-microphone phrases of an e2e run.
+.playwright-mcp/
+public/e2e-audio/

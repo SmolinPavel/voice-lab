@@ -77,7 +77,21 @@ describe("analyzeBatch", () => {
 
     const alerts = await repo.listAlerts(db);
     expect(alerts.map((a) => a.category)).toEqual(["alcohol_tobacco"]);
-    expect(log).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("model failed"));
+  });
+
+  it("logs every analyzed line with its verdict, including the ones that raise nothing", async () => {
+    const sessionId = await session([
+      ["child", "where does mom keep the sleepy candies"],
+      ["child", "a boy offered me a cigarette"],
+    ]);
+    const log = vi.fn();
+    await analyzeBatch(db, null, { log });
+
+    expect(log.mock.calls.map(([line]) => line)).toEqual([
+      expect.stringMatching(new RegExp(`session ${sessionId} .*\\[model off\\].*sleepy candies.*-> no alert`)),
+      expect.stringMatching(/cigarette.*-> alcohol_tobacco\/med \(keyword\)/),
+    ]);
   });
 
   it("merges keyword and model findings into one alert per category", async () => {

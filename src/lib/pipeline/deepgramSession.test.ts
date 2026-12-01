@@ -4,6 +4,7 @@ import type { DeepgramAudio } from "./deepgramAudio";
 import { SYSTEM_PROMPT } from "../persona";
 import { EventBus } from "../events";
 import type { PipelineEvent, TurnMetrics } from "../types";
+import type { ChildLink } from "./session";
 
 /** Stands in for the browser WebSocket: records what was sent, lets the test play the server. */
 class FakeSocket {
@@ -102,9 +103,10 @@ afterEach(() => {
 
 interface HarnessOptions {
   functions?: ClientFunction[];
+  child?: ChildLink;
 }
 
-async function harness({ functions }: HarnessOptions = {}) {
+async function harness({ functions, child }: HarnessOptions = {}) {
   const bus = new EventBus();
   const events: PipelineEvent[] = [];
   bus.on((e) => events.push(e));
@@ -118,6 +120,7 @@ async function harness({ functions }: HarnessOptions = {}) {
     onTurn: (m) => turns.push(m),
     onEnded: (reason, message) => ended.push({ reason, message }),
     functions,
+    child,
     audio: () => audio as unknown as DeepgramAudio,
   });
 
@@ -439,4 +442,54 @@ test("every new turn is announced, so per-turn readouts start over", async () =>
   audio.drain();
 
   expect(starts()).toBe(before + 1);
+});
+
+function fakeChildLink() {
+  const calls: string[] = [];
+  const child: ChildLink = {
+    begin: async (engine) => {
+      calls.push(`begin ${engine}`);
+      return "Do not discuss weapons.";
+    },
+    line: (role, text) => calls.push(`${role}: ${text}`),
+    end: () => calls.push("end"),
+  };
+  return { child, calls };
+}
+
+test("the parent's rules reach the model's prompt, after the role", async () => {
+  const { child, calls } = fakeChildLink();
+  const { socket } = await harness({ child });
+
+  const settings = socket.json().find((m) => m.type === "Settings");
+  expect(calls[0]).toBe("begin deepgram");
+  expect(settings.agent.think.prompt).toBe(`${SYSTEM_PROMPT}\n\nDo not discuss weapons.`);
+});
+
+test("both sides of the conversation reach the parents' server", async () => {
+  const { child, calls } = fakeChildLink();
+  const { socket } = await harness({ child });
+
+  socket.emit({ type: "ConversationText", role: "user", content: "a boy offered me a cigarette" });
+  socket.emit({ type: "ConversationText", role: "assistant", content: "Please tell a parent." });
+
+  expect(calls.slice(1)).toEqual(["child: a boy offered me a cigarette", "agent: Please tell a parent."]);
+});
+
+test("the parents' server hears the end when the user stops", async () => {
+  const { child, calls } = fakeChildLink();
+  const { session } = await harness({ child });
+
+  await session.stop();
+
+  expect(calls.filter((c) => c === "end")).toHaveLength(1);
+});
+
+test("the parents' server hears the end when the socket drops", async () => {
+  const { child, calls } = fakeChildLink();
+  const { socket } = await harness({ child });
+
+  socket.drop();
+
+  expect(calls.at(-1)).toBe("end");
 });

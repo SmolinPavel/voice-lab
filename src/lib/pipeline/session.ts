@@ -15,6 +15,16 @@ export interface SessionDeps {
    * decided it was done, or the connection failed.
    */
   onEnded: (reason: "user" | "agent" | "error", message?: string) => void;
+  /** The parents' server, when the page has one: rules in, transcript out. */
+  child?: ChildLink;
+}
+
+export interface ChildLink {
+  /** Opens a session on the parents' server; resolves to the prompt section to append. */
+  begin(engine: Engine): Promise<string>;
+  /** Fire and forget: a lost line must not interrupt the conversation. */
+  line(role: "child" | "agent", text: string): void;
+  end(): void;
 }
 
 /** What the page drives, whichever engine is underneath. */

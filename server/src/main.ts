@@ -17,7 +17,7 @@ const allowedOrigins = (env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://loc
   .split(",")
   .map((s) => s.trim());
 const port = Number(env.PORT ?? 8788);
-createServer(createApp(db, { allowedOrigins })).listen(port, () => console.log(`server on :${port}`));
+createServer(createApp(db, { allowedOrigins, log: console.log })).listen(port, () => console.log(`server on :${port}`));
 
 // Without a key the model is skipped and only keywords raise alerts.
 const classify = env.VIBE_KEY
@@ -33,7 +33,7 @@ setInterval(async () => {
   if (busy) return;
   busy = true;
   try {
-    while ((await analyzeBatch(db, classify, { log: console.warn })) > 0) {}
+    while ((await analyzeBatch(db, classify, { log: console.log })) > 0) {}
   } catch (e) {
     console.error("analysis loop:", e);
   } finally {

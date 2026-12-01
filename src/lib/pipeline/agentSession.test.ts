@@ -3,6 +3,7 @@ import { AgentSession } from "./agentSession";
 import { SYSTEM_PROMPT } from "../persona";
 import { EventBus } from "../events";
 import type { PipelineEvent, TurnMetrics } from "../types";
+import type { ChildLink, SessionDeps } from "./session";
 import { TurnModel } from "../../scene/turnModel";
 
 /** Captures the callbacks the SDK would have received, so they can be fired by hand. */
@@ -28,7 +29,7 @@ vi.mock("@elevenlabs/client", () => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-async function harness() {
+async function harness(extra: Partial<SessionDeps> = {}) {
   const bus = new EventBus();
   const events: PipelineEvent[] = [];
   bus.on((e) => events.push(e));
@@ -40,6 +41,7 @@ async function harness() {
     transport: { agentToken: async () => ({ token: "t", agentId: "a" }) } as never,
     onTurn: (m) => turns.push(m),
     onEnded: () => {},
+    ...extra,
   });
 
   await session.start();
@@ -136,4 +138,63 @@ test("end to end is the turn's wall-clock time, not the sum of overlapping stage
   at(2000, () => handlers.onModeChange?.({ mode: "listening" } as never));
 
   expect(turns[0].totalMs).toBe(2000);
+});
+
+/** A parents' server stand-in that records what the session told it. */
+function fakeChildLink(prompt = "Do not discuss weapons.") {
+  const calls: string[] = [];
+  const child: ChildLink = {
+    begin: async (engine) => {
+      calls.push(`begin ${engine}`);
+      return prompt;
+    },
+    line: (role, text) => calls.push(`${role}: ${text}`),
+    end: () => calls.push("end"),
+  };
+  return { child, calls };
+}
+
+test("the parent's rules travel with the handshake, after the role", async () => {
+  const { child, calls } = fakeChildLink("Do not discuss weapons.");
+  await harness({ child });
+
+  const overrides = startOptions.overrides as { agent: { prompt: { prompt: string } } };
+  expect(calls[0]).toBe("begin elevenlabs");
+  expect(overrides.agent.prompt.prompt).toBe(`${SYSTEM_PROMPT}\n\nDo not discuss weapons.`);
+});
+
+test("no conversation starts when the parent's rules cannot be fetched", async () => {
+  // A child talking to an agent without the parent's rules is the one outcome to avoid.
+  startOptions = {};
+  const child: ChildLink = {
+    begin: async () => {
+      throw new Error("server down");
+    },
+    line: () => {},
+    end: () => {},
+  };
+
+  await expect(harness({ child })).rejects.toThrow("server down");
+  expect(startOptions).toEqual({});
+});
+
+test("every line of the conversation reaches the parents' server once, with who said it", async () => {
+  const { child, calls } = fakeChildLink();
+  await harness({ child });
+
+  handlers.onMessage?.({ message: "a boy offered me a cigarette", source: "user" } as never);
+  // A streamed reply is not re-emitted to the scene, but it still has to be logged.
+  handlers.onAgentChatResponsePart?.({ text: "Please tell a parent." } as never);
+  handlers.onMessage?.({ message: "Please tell a parent.", source: "ai" } as never);
+
+  expect(calls.slice(1)).toEqual(["child: a boy offered me a cigarette", "agent: Please tell a parent."]);
+});
+
+test("the parents' server hears when the conversation ends", async () => {
+  const { child, calls } = fakeChildLink();
+  await harness({ child });
+
+  handlers.onDisconnect?.({ reason: "agent" } as never);
+
+  expect(calls.at(-1)).toBe("end");
 });

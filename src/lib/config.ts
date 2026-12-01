@@ -1,6 +1,8 @@
 export interface AppConfig {
   workerUrl: string;
   vibeToken: string;
+  /** The parents' server (`server/`); empty on the deployed demo, which has none. */
+  serverUrl: string;
   /** No token: nothing can run. */
   offline: boolean;
 }
@@ -21,5 +23,7 @@ export function loadConfig(storedToken = ""): AppConfig {
   const workerUrl = import.meta.env.VITE_WORKER_URL ?? DEFAULT_WORKER_URL;
   const vibeToken = import.meta.env.VITE_VIBE_TOKEN ?? storedToken;
 
-  return { workerUrl, vibeToken, offline: !workerUrl || !vibeToken };
+  const serverUrl = import.meta.env.VITE_SERVER_URL ?? "";
+
+  return { workerUrl, vibeToken, serverUrl, offline: !workerUrl || !vibeToken };
 }

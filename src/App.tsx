@@ -5,6 +5,7 @@ import type { Engine, SessionDeps, VoiceSession } from "./lib/pipeline/session";
 import { BACKUP_ENGINE_NOTICE } from "./lib/engine";
 import { createTransport, WorkerError } from "./lib/transport";
 import { loadConfig } from "./lib/config";
+import { createChildLink } from "./lib/childLink";
 import type { TurnMetrics } from "./lib/types";
 import { loadToken, saveToken } from "./lib/tokenStore";
 import { Recorder, fixtureFilename, toFixtureJson } from "./lib/recorder";
@@ -120,6 +121,7 @@ export function App() {
     return {
       bus,
       transport,
+      child: createChildLink(config.serverUrl),
       onTurn: (turn) => {
         setMetrics(turn);
         recorder.addTurn(turn);
@@ -138,7 +140,7 @@ export function App() {
         setEndedBy(reason);
       },
     };
-  }, [bus, transport, recorder]);
+  }, [bus, transport, recorder, config.serverUrl]);
 
   // Stable across renders on purpose. The mouth's animation loop depends on this
   // callback, and handing it a fresh arrow every render used to tear the loop down

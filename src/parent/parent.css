@@ -142,6 +142,25 @@ body {
   resize: vertical;
 }
 
+.parent-rules input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  padding: 8px 12px;
+  font: 14px/1.4 var(--sans);
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius);
+}
+
+.parent-rules input#child-name {
+  flex: 1 1 200px;
+}
+
+.parent-rules input#child-age {
+  width: 80px;
+}
+
+.parent-rules input:not([type="checkbox"]):focus-visible,
 .parent-rules textarea:focus-visible,
 .parent-panel button:focus-visible {
   outline: 2px solid var(--accent);

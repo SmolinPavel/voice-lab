@@ -5,6 +5,7 @@ export interface Child {
   id: number;
   name: string;
   age: number | null;
+  about: string;
   memoryResetAt: string | null;
 }
 
@@ -73,6 +74,8 @@ export function createParentApi(base: string = SERVER_URL) {
   });
   return {
     child: () => call<Child>(base, "/api/child"),
+    saveChild: (p: { name: string; age: number | null; about: string }) =>
+      call<Child>(base, "/api/child", json("PUT", p)),
     rules: () => call<Rules>(base, "/api/rules"),
     saveRules: (blockedTopics: string[], customText: string) =>
       call<Rules>(base, "/api/rules", json("PUT", { blockedTopics, customText })),
